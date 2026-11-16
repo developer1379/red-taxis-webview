@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:dio/dio.dart';
@@ -42,6 +43,28 @@ bool isNewerVersion(String store, String current) {
   return false;
 }
 
+/// Reads the App Store lookup reply into the first result's fields.
+///
+/// Apple answers `itunes.apple.com/lookup` with `content-type:
+/// text/javascript`, so Dio does not decode it and hands back the raw text.
+/// Asking Dio for a `Map` made that a failed cast ("type 'String' is not a
+/// subtype of type a nullable map"), so every iOS update check
+/// failed. This accepts either raw text or an already-decoded map and returns
+/// null (never throws) for anything unusable or an app that is not live yet.
+@visibleForTesting
+Map<String, dynamic>? parseLookupResult(Object? body) {
+  try {
+    final decoded = body is String ? jsonDecode(body) : body;
+    if (decoded is! Map) return null;
+    final results = decoded['results'];
+    if (results is! List || results.isEmpty) return null;
+    final first = results.first;
+    return first is Map ? Map<String, dynamic>.from(first) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Checks the store for a newer version and starts the update.
 ///
 /// * Android: Google Play in-app updates (only works for builds installed from
@@ -75,14 +98,18 @@ class AppUpdateService {
 
   Future<AvailableUpdate?> _checkIos() async {
     final pkg = await PackageInfo.fromPlatform();
-    final res = await Dio().get<Map<String, dynamic>>(
+    final res = await Dio().get<String>(
       'https://itunes.apple.com/lookup',
       queryParameters: {'bundleId': pkg.packageName, 'country': 'gb'},
-      options: Options(receiveTimeout: const Duration(seconds: 8)),
+      // Take the raw text; Apple's content-type is text/javascript, so Dio
+      // would not decode it as JSON on its own.
+      options: Options(
+        responseType: ResponseType.plain,
+        receiveTimeout: const Duration(seconds: 8),
+      ),
     );
-    final results = res.data?['results'];
-    if (results is! List || results.isEmpty) return null; // not live yet
-    final app = results.first as Map<String, dynamic>;
+    final app = parseLookupResult(res.data);
+    if (app == null) return null; // not live yet, or an unreadable reply
     final storeVersion = app['version']?.toString();
     if (storeVersion == null || !isNewerVersion(storeVersion, pkg.version)) {
       return null;
