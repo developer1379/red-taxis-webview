@@ -2,7 +2,7 @@ name: customer_app
 description: "First Taxis customer booking app"
 publish_to: 'none'
 
-version: 1.0.3+24
+version: 1.7.0+32
 
 environment:
   sdk: ^3.11.3
@@ -38,6 +38,7 @@ dependencies:
   geocoding: ^5.0.0
   google_sign_in: ^6.2.2
   sign_in_with_apple: ^6.1.4
+  flutter_svg: ^2.5.1
 
 dev_dependencies:
   flutter_test:
@@ -54,9 +55,11 @@ dev_dependencies:
 flutter_launcher_icons:
   android: true
   ios: true
+  remove_alpha_ios: true
+  # Yellow tile with the black "First Taxis" wordmark (logo yellow #FDCC03).
   image_path: "assets/images/logo.png"
-  adaptive_icon_background: "#FFFFFF"
-  adaptive_icon_foreground: "assets/images/logo.png"
+  adaptive_icon_background: "#FDCC03"
+  adaptive_icon_foreground: "assets/images/icon_foreground.png"
 
 flutter:
   uses-material-design: true

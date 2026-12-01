@@ -18,3 +18,4 @@ export 'pill_chip.dart';
 export 'place_result_row.dart';
 export 'quote_unavailable_card.dart';
 export 'segmented_toggle.dart';
+export 'vehicle_icon.dart';

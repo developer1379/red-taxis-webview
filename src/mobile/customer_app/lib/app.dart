@@ -24,9 +24,16 @@ class CustomerApp extends ConsumerWidget {
       darkTheme: AppTheme.dark,
       themeMode: themeMode,
       routerConfig: router,
-      builder: (context, child) => AppUpdateGate(
-        navigatorKey: router.routerDelegate.navigatorKey,
-        child: child ?? const SizedBox.shrink(),
+      // Respect the user's font size, but cap it: beyond ~1.3x our fixed-size
+      // cards, map sheets and buttons clip or overflow. Same approach as the
+      // major ride apps.
+      builder: (context, child) => MediaQuery.withClampedTextScaling(
+        minScaleFactor: 1.0,
+        maxScaleFactor: 1.3,
+        child: AppUpdateGate(
+          navigatorKey: router.routerDelegate.navigatorKey,
+          child: child ?? const SizedBox.shrink(),
+        ),
       ),
     );
   }

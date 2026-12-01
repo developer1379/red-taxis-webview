@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../features/tracking/data/track_log.dart';
+
 /// Dials [phone] via the platform dialler (`tel:` URI). Returns true when the
 /// dialler opened. When [phone] is empty (no office number configured) or the
 /// launch fails, shows a SnackBar fallback so the user still knows what to do
@@ -64,6 +66,7 @@ Future<bool> _contactDriver(
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(text)));
 
+  TrackLog.step('contact: $scheme tapped hasNumber=${number.isNotEmpty}');
   if (number.isEmpty) {
     tell(
       "$name's phone number isn't available yet. Please contact the office.",
@@ -72,9 +75,11 @@ Future<bool> _contactDriver(
   }
   try {
     final launched = await launchUrl(Uri(scheme: scheme, path: number));
+    TrackLog.step('contact: $scheme launched=$launched');
     if (!launched) tell('$verb $name on $number.');
     return launched;
-  } catch (_) {
+  } catch (e) {
+    TrackLog.warn('contact: $scheme launch threw (${e.runtimeType})');
     tell('$verb $name on $number.');
     return false;
   }

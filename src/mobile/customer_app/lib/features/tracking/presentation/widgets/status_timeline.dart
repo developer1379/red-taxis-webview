@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_spacing.dart';
+import '../../data/track_log.dart';
 import '../../domain/booking_status.dart';
 
 /// Vertical progress timeline of the booking lifecycle, matching the expanded
@@ -17,6 +18,10 @@ class StatusTimeline extends StatelessWidget {
   Widget build(BuildContext context) {
     final steps = BookingStatusX.timelineOrder;
     final currentIndex = current.timelineIndex;
+    TrackLog.changed(
+      'timeline',
+      'timeline: build current=${current.name} index=$currentIndex of ${steps.length}',
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

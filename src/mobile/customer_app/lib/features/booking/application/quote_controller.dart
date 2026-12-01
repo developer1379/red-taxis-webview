@@ -5,6 +5,7 @@ import '../data/booking_repository.dart';
 import '../data/route_service.dart';
 import '../domain/booking_draft.dart';
 import '../domain/quote.dart';
+import '../domain/vehicle_type.dart';
 import 'booking_draft_controller.dart';
 
 /// Account number used for cash (public) pricing.
@@ -59,7 +60,9 @@ class QuoteController extends AsyncNotifier<Quote?> {
         destinationPostcode: destPostcode,
         pickup: resolvedPickup,
         destination: resolvedDropoff,
-        vehicleId: draft.vehicleId,
+        vehicleId: vehicleById(draft.vehicleId).legacyKey,
+        vehicleClassId: vehicleById(draft.vehicleId).classId,
+        surchargePercent: vehicleById(draft.vehicleId).surchargePercent,
         viaPostcodes: draft.vias
             .map((p) => p.postcode?.trim() ?? '')
             .where((s) => s.isNotEmpty)

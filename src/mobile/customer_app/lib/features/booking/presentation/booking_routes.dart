@@ -4,7 +4,6 @@ import '../../../core/router/route_paths.dart';
 import 'address_search_screen.dart';
 import 'booking_confirm_screen.dart';
 import 'booking_review_screen.dart';
-import 'payment_method_screen.dart';
 import 'pick_on_map_screen.dart';
 
 /// Feature-local path for the "Select from map" pickup/dropoff picker
@@ -43,11 +42,6 @@ final List<RouteBase> bookingRoutes = [
     path: Routes.bookingReview,
     name: 'bookingReview',
     builder: (context, state) => const BookingReviewScreen(),
-  ),
-  GoRoute(
-    path: Routes.paymentMethod,
-    name: 'paymentMethod',
-    builder: (context, state) => const PaymentMethodScreen(),
   ),
   GoRoute(
     path: Routes.bookingConfirm,

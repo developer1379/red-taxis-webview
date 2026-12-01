@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../tracking/data/track_log.dart';
 import '../../../core/network/api_exception.dart';
 import '../../../core/router/route_paths.dart';
 import '../../../core/theme/app_colors.dart';
@@ -201,8 +202,10 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
       bottomBar: _BottomActions(
         booking: booking,
         busy: _busy,
-        onTrack: () =>
-            context.push('${Routes.tracking}/${booking.id}', extra: booking),
+        onTrack: () {
+          TrackLog.tapped(booking.id, 'details', status: booking.status);
+          context.push('${Routes.tracking}/${booking.id}', extra: booking);
+        },
         onChange: _onRequestChange,
         onCancel: _onCancel,
         onShareReceipt: _onShareReceipt,

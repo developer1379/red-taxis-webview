@@ -15,6 +15,7 @@ import '../data/activity_repository.dart';
 import '../domain/booking_summary.dart';
 import 'widgets/route_path.dart';
 import 'widgets/vehicle_avatar.dart';
+import '../../tracking/data/track_log.dart';
 
 /// Professional, full-featured Activity & Trip History Screen.
 /// Features an executive telemetry metrics grid, filter tabs with live item counters,
@@ -252,8 +253,10 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
                         child: _ActivityTripCard(
                           booking: b,
                           onTap: () => _openDetail(context, b),
-                          onTrack: () =>
-                              context.push('${Routes.tracking}/${b.id}', extra: b),
+                          onTrack: () {
+                            TrackLog.tapped(b.id, 'activity', status: b.status);
+                            context.push('${Routes.tracking}/${b.id}', extra: b);
+                          },
                           onReceipt: () => _showReceiptSheet(context, b),
                           onRebook: () => _rebook(context, ref, b),
                         ),

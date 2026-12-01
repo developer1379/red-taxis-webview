@@ -10,6 +10,7 @@ class AppAvatar extends StatelessWidget {
     required this.name,
     this.imageUrl,
     this.size = 48,
+    this.onImageError,
   });
 
   /// Display name used to derive initials and the fallback tint.
@@ -20,6 +21,9 @@ class AppAvatar extends StatelessWidget {
 
   /// Diameter of the avatar in logical pixels.
   final double size;
+
+  /// Called when [imageUrl] fails to load (the initials are shown instead).
+  final void Function(Object error)? onImageError;
 
   /// Up to two uppercase initials from the name.
   String get _initials {
@@ -52,7 +56,10 @@ class AppAvatar extends StatelessWidget {
           ? Image.network(
               imageUrl!,
               fit: BoxFit.cover,
-              errorBuilder: (context, _, __) => _initialsLabel(context),
+              errorBuilder: (context, error, _) {
+                onImageError?.call(error);
+                return _initialsLabel(context);
+              },
             )
           : _initialsLabel(context),
     );

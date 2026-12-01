@@ -50,13 +50,19 @@ class ActivityRepository {
             parseList(data, (m) => BookingSummary.fromJson(_withDriver(m))),
       );
 
+      // A request the customer just sent may not be in the server's list yet
+      // (the office still has to accept it). Keep our locally recorded copy
+      // so the booking never "disappears" right after being made.
+      final local = await _loadOfflineBookings();
+      final merged = _withPendingLocal(_withLocalVehicle(list, local), local);
+
       // Cache the complete trip list locally for offline access
       if (status == null || status.isEmpty) {
-        await _saveOfflineBookings(list);
+        await _saveOfflineBookings(merged);
       }
 
       _ref.read(activityIsOfflineProvider.notifier).state = false;
-      return _filter(list, status);
+      return _filter(merged, status);
     } catch (e) {
       // Offline fallback: load cached bookings from local storage
       final cached = await _loadOfflineBookings();
@@ -71,6 +77,43 @@ class ActivityRepository {
       _ref.read(activityIsOfflineProvider.notifier).state = true;
       return _filter(fallback, status);
     }
+  }
+
+  /// The server's booking list leaves `vehicleName` empty, so a booking made on
+  /// this phone takes the vehicle type recorded locally when it was sent.
+  List<BookingSummary> _withLocalVehicle(
+    List<BookingSummary> server,
+    List<BookingSummary> cached,
+  ) {
+    final byId = {
+      for (final b in cached)
+        if (b.vehicleName.trim().isNotEmpty) b.id: b.vehicleName,
+    };
+    return [
+      for (final b in server)
+        b.vehicleName.trim().isEmpty && byId.containsKey(b.id)
+            ? b.copyWith(vehicleName: byId[b.id]!)
+            : b,
+    ];
+  }
+
+  /// Locally recorded bookings that are still live but missing from the
+  /// server's [server] list, newest first, ahead of the server's own. Limited to
+  /// recent/future bookings so a stale entry can't linger forever.
+  List<BookingSummary> _withPendingLocal(
+    List<BookingSummary> server,
+    List<BookingSummary> cached,
+  ) {
+    final ids = server.map((b) => b.id).toSet();
+    final cutoff = DateTime.now().subtract(const Duration(hours: 3));
+    final pending = cached
+        .where((b) =>
+            !b.id.startsWith('mock-') &&
+            !ids.contains(b.id) &&
+            b.isActive &&
+            b.scheduledFor.isAfter(cutoff))
+        .toList();
+    return [...pending, ...server];
   }
 
   /// Notes any assigned-driver details (under whatever names the API uses) in

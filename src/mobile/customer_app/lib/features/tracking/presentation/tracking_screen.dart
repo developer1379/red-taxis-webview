@@ -17,6 +17,7 @@ import '../../activity/application/activity_controller.dart';
 import '../../activity/domain/booking_summary.dart';
 import '../../booking/data/route_service.dart';
 import '../application/tracking_controller.dart';
+import '../data/track_log.dart';
 import '../domain/booking_status.dart';
 import '../domain/tracking_state.dart';
 import 'widgets/tracking_widgets.dart';
@@ -81,19 +82,76 @@ class TrackingScreen extends ConsumerWidget {
       }
     }
 
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      body: async.when(
-        loading: () => const LoadingView(message: 'Connecting to your trip…'),
-        error: (err, _) => ErrorView(
-          message:
-              'We could not load your trip right now. Check your connection and try again.',
-          onRetry: () => ref.invalidate(trackingProvider(bookingId)),
+    return _TrackVisit(
+      bookingId: bookingId,
+      detail:
+          'from=${initialBooking != null ? 'list' : 'link'} '
+          'status=${initialBooking?.status ?? '-'}',
+      child: Scaffold(
+        extendBodyBehindAppBar: true,
+        body: async.when(
+          loading: () {
+            TrackLog.changed('screen', 'screen: connecting');
+            return const LoadingView(message: 'Connecting to your trip…');
+          },
+          error: (err, st) {
+            TrackLog.error('screen: tracking stream', err, st);
+            return ErrorView(
+              message:
+                  'We could not load your trip right now. Check your connection and try again.',
+              onRetry: () {
+                TrackLog.step('screen: retry tapped');
+                ref.invalidate(trackingProvider(bookingId));
+              },
+            );
+          },
+          data: (state) {
+            TrackLog.changed(
+              'screen',
+              'screen: data status=${state.status.name} '
+                  'driver=${state.driver != null} '
+                  'booking=${booking != null}',
+            );
+            return _TrackingBody(state: state, booking: booking);
+          },
         ),
-        data: (state) => _TrackingBody(state: state, booking: booking),
       ),
     );
   }
+}
+
+/// Starts a new log trace when the Track screen opens and notes when it closes,
+/// so each visit's lines can be followed in order.
+class _TrackVisit extends StatefulWidget {
+  const _TrackVisit({
+    required this.bookingId,
+    required this.detail,
+    required this.child,
+  });
+
+  final String bookingId;
+  final String detail;
+  final Widget child;
+
+  @override
+  State<_TrackVisit> createState() => _TrackVisitState();
+}
+
+class _TrackVisitState extends State<_TrackVisit> {
+  @override
+  void initState() {
+    super.initState();
+    TrackLog.begin(widget.bookingId, extra: widget.detail);
+  }
+
+  @override
+  void dispose() {
+    TrackLog.step('closed');
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _TrackingBody extends StatefulWidget {
@@ -116,7 +174,17 @@ class _TrackingBodyState extends State<_TrackingBody> {
   @override
   void initState() {
     super.initState();
+    TrackLog.step(
+      'body: init status=${widget.state.status.name} '
+      'hasBooking=${widget.booking != null}',
+    );
     unawaited(_loadRoute());
+  }
+
+  @override
+  void dispose() {
+    TrackLog.step('body: dispose');
+    super.dispose();
   }
 
   @override
@@ -180,16 +248,42 @@ class _TrackingBodyState extends State<_TrackingBody> {
         });
       }
 
-      final routeData = await routeService.fetchRoute(start, end);
-      if (!mounted) return;
+      if (widget.booking?.pickup == null || widget.booking?.dropoff == null) {
+        TrackLog.warn('route: booking has no pickup/dropoff, using defaults');
+      }
+      if (_validLatLng(p.lat, p.lng) == null ||
+          _validLatLng(d.lat, d.lng) == null) {
+        TrackLog.warn(
+          'route: invalid coordinates (pickup=${_validLatLng(p.lat, p.lng) != null}, '
+          'dropoff=${_validLatLng(d.lat, d.lng) != null}); using defaults',
+        );
+      }
 
+      final routeData = await TrackLog.timed(
+        'route: fetch',
+        () => routeService.fetchRoute(start, end),
+      );
+      if (!mounted) {
+        TrackLog.step('route: screen closed before route arrived');
+        return;
+      }
+
+      final usable = routeData.points.where(_isUsable).toList();
+      if (usable.length != routeData.points.length) {
+        TrackLog.warn(
+          'route: dropped ${routeData.points.length - usable.length} '
+          'invalid point(s) of ${routeData.points.length}',
+        );
+      }
       setState(() {
-        _routePoints = routeData.points.where(_isUsable).toList();
+        _routePoints = usable;
       });
+      TrackLog.step('route: ${usable.length} points drawn');
 
       _fitMapBounds();
-    } catch (e) {
+    } catch (e, st) {
       debugPrint('[Tracking] route unavailable: $e');
+      TrackLog.error('route: load', e, st);
     }
   }
 
@@ -232,7 +326,10 @@ class _TrackingBodyState extends State<_TrackingBody> {
   }
 
   void _fitMapBounds() {
-    if (_mapController == null) return;
+    if (_mapController == null) {
+      TrackLog.step('map: fit skipped (map not ready)');
+      return;
+    }
 
     final pickup = _pickupLatLng;
     final dropoff = _dropoffLatLng;
@@ -244,7 +341,10 @@ class _TrackingBodyState extends State<_TrackingBody> {
         ?_validLatLng(widget.state.driver!.lat, widget.state.driver!.lng),
     ];
 
-    if (points.isEmpty) return;
+    if (points.isEmpty) {
+      TrackLog.warn('map: fit skipped (no valid points)');
+      return;
+    }
 
     double minLat = points.first.latitude;
     double maxLat = points.first.latitude;
@@ -268,6 +368,7 @@ class _TrackingBodyState extends State<_TrackingBody> {
     // degenerate box over-zooms, so guard both.
     final tiny =
         (maxLat - minLat).abs() < 0.0005 && (maxLng - minLng).abs() < 0.0005;
+    TrackLog.step('map: fit ${points.length} points tiny=$tiny');
     try {
       // animateCamera is asynchronous: its failures (e.g. "map size is 0")
       // arrive on the returned future, so they have to be caught there.
@@ -284,10 +385,12 @@ class _TrackingBodyState extends State<_TrackingBody> {
       unawaited(
         move.catchError((Object e) {
           debugPrint('[Tracking] camera move failed: $e');
+          TrackLog.warn('map: camera move failed (${e.runtimeType})');
         }),
       );
     } catch (e) {
       debugPrint('[Tracking] camera move failed: $e');
+      TrackLog.warn('map: camera move threw (${e.runtimeType})');
     }
   }
 
@@ -350,6 +453,15 @@ class _TrackingBodyState extends State<_TrackingBody> {
       );
     }
 
+    if (driver != null && driver.hasLocation && driverPos == null) {
+      TrackLog.warn('map: driver position is invalid, marker not drawn');
+    }
+    TrackLog.changed(
+      'markers',
+      'map: markers=${markers.length} '
+          '(pickup=${pickupPos != null} dropoff=${dropoffPos != null} '
+          'driver=${driverPos != null})',
+    );
     return markers;
   }
 
@@ -435,6 +547,11 @@ class _TrackingBodyState extends State<_TrackingBody> {
 
   @override
   Widget build(BuildContext context) {
+    TrackLog.changed(
+      'body',
+      'body: build status=${widget.state.status.name} '
+          'route=${_routePoints.length} pts map=${_mapController != null}',
+    );
     if (widget.state.status.isCancelled) {
       return const _TerminalState(
         icon: Icons.cancel_outlined,
@@ -463,6 +580,7 @@ class _TrackingBodyState extends State<_TrackingBody> {
             markers: _buildMarkers(driver),
             polylines: _buildPolylines(driver),
             onMapCreated: (controller) {
+              TrackLog.step('map: created (route=${_routePoints.length} pts)');
               _mapController = controller;
               if (_routePoints.isNotEmpty) {
                 _fitMapBounds();
@@ -480,7 +598,10 @@ class _TrackingBodyState extends State<_TrackingBody> {
                 RouteHeader(
                   pickup: _pickupLabel,
                   destination: _destinationLabel,
-                  onToggleDetail: _fitMapBounds,
+                  onToggleDetail: () {
+                    TrackLog.step('header: route detail toggled');
+                    _fitMapBounds();
+                  },
                 ),
               ],
             ),
@@ -493,7 +614,10 @@ class _TrackingBodyState extends State<_TrackingBody> {
           child: MapFab(
             icon: Icons.my_location,
             tooltip: 'Recenter',
-            onTap: _fitMapBounds,
+            onTap: () {
+              TrackLog.step('map: recenter tapped');
+              _fitMapBounds();
+            },
           ),
         ),
         // Back control floats bottom-left, symmetric with recenter.
@@ -503,7 +627,10 @@ class _TrackingBodyState extends State<_TrackingBody> {
           child: MapFab(
             icon: Icons.arrow_back_ios_new,
             tooltip: 'Back',
-            onTap: () => Navigator.of(context).maybePop(),
+            onTap: () {
+              TrackLog.step('map: back tapped');
+              Navigator.of(context).maybePop();
+            },
           ),
         ),
         _StatusSheet(state: widget.state, booking: widget.booking),
@@ -523,6 +650,13 @@ class _StatusSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    TrackLog.changed(
+      'sheet',
+      'sheet: build status=${state.status.name} '
+          'hasDriver=${state.status.hasDriver} '
+          'driverResolved=${_resolveDriver(state, booking) != null} '
+          'eta=${state.etaMinutes}',
+    );
 
     return DraggableScrollableSheet(
       // Collapsed snap shows headline + driver row (frame 403); expanded snap
@@ -585,9 +719,14 @@ class _StatusSheet extends StatelessWidget {
                         phone: d.phone,
                         imageUrl: d.photoUrl,
                         colorValue: d.colorValue,
-                        onMessage: () =>
-                            messageDriver(context, d.phone, d.name),
-                        onCall: () => callDriver(context, d.phone, d.name),
+                        onMessage: () {
+                          TrackLog.step('sheet: message driver tapped');
+                          messageDriver(context, d.phone, d.name);
+                        },
+                        onCall: () {
+                          TrackLog.step('sheet: call driver tapped');
+                          callDriver(context, d.phone, d.name);
+                        },
                       );
                     },
                   ),
@@ -734,7 +873,10 @@ class _ActionButtons extends StatelessWidget {
           child: OutlinedButton.icon(
             icon: const Icon(Icons.info_outline_rounded, size: 16),
             label: const Text('Trip Details'),
-            onPressed: () => context.push('${Routes.bookingDetail}/$bookingId'),
+            onPressed: () {
+              TrackLog.step('sheet: trip details tapped');
+              context.push('${Routes.bookingDetail}/$bookingId');
+            },
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 14),
             ),
@@ -746,7 +888,10 @@ class _ActionButtons extends StatelessWidget {
             label: 'Call office',
             icon: Icons.support_agent_outlined,
             variant: AppButtonVariant.secondary,
-            onPressed: () => _stubCall(context, 'the office'),
+            onPressed: () {
+              TrackLog.step('sheet: call office tapped');
+              _stubCall(context, 'the office');
+            },
           ),
         ),
       ],

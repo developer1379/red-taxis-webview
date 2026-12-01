@@ -111,9 +111,14 @@ class AppUpdateService {
     final app = parseLookupResult(res.data);
     if (app == null) return null; // not live yet, or an unreadable reply
     final storeVersion = app['version']?.toString();
-    if (storeVersion == null || !isNewerVersion(storeVersion, pkg.version)) {
-      return null;
-    }
+    final newer =
+        storeVersion != null && isNewerVersion(storeVersion, pkg.version);
+    RemoteLogger.info(
+      'Update',
+      'iOS check: installed=${pkg.version}+${pkg.buildNumber} '
+      'store=$storeVersion newer=$newer',
+    );
+    if (storeVersion == null || !newer) return null;
     return AvailableUpdate(
       version: storeVersion,
       storeUrl: app['trackViewUrl']?.toString(),

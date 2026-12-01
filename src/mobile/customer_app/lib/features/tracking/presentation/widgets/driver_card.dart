@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_spacing.dart';
 import '../../../../core/widgets/widgets.dart';
+import '../../data/track_log.dart';
 
 /// The assigned-driver card from the GoRide tracking sheet (frames `30439:403`
 /// and `30431:30716`): driver avatar with an operator-colour status dot, the
@@ -45,6 +46,11 @@ class DriverCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    TrackLog.changed(
+      'driverCard',
+      'driver card: build photo=${(imageUrl ?? '').isNotEmpty} '
+          'phone=${(phone ?? '').isNotEmpty} rating=${rating != null}',
+    );
     return Row(
       children: [
         _AvatarWithDot(name: name, imageUrl: imageUrl, colorValue: colorValue),
@@ -125,7 +131,15 @@ class _AvatarWithDot extends StatelessWidget {
     final theme = Theme.of(context);
     return Stack(
       children: [
-        AppAvatar(name: name, imageUrl: imageUrl, size: 52),
+        AppAvatar(
+          name: name,
+          imageUrl: imageUrl,
+          size: 52,
+          onImageError: (e) => TrackLog.warn(
+            'driver card: photo failed to load (${e.runtimeType}), '
+            'showing initials',
+          ),
+        ),
         Positioned(
           right: 0,
           bottom: 0,

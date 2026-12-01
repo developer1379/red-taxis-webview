@@ -84,10 +84,14 @@ class LocationDisclosureDialog extends StatelessWidget {
                   width: 68,
                   height: 68,
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.primary.withValues(alpha: 0.12),
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.28),
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.primary.withValues(alpha: 0.28),
                       width: 2,
                     ),
                   ),
@@ -159,18 +163,24 @@ class LocationDisclosureDialog extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 13,
                             height: 1.45,
-                            color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF881337),
+                            color: isDark
+                                ? const Color(0xFFE2E8F0)
+                                : const Color(0xFF881337),
                           ),
                           children: [
                             TextSpan(
                               text: '$fleetName collects location data ',
-                              style: const TextStyle(fontWeight: FontWeight.w800),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
                             const TextSpan(
-                              text: 'to enable real-time ride dispatching, route navigation, nearby passenger pickup matching, and accurate arrival ETAs ',
+                              text:
+                                  'to enable real-time ride dispatching, route navigation, nearby passenger pickup matching, and accurate arrival ETAs ',
                             ),
                             const TextSpan(
-                              text: 'even when the app is closed or not in use.',
+                              text:
+                                  'even when the app is closed or not in use.',
                               style: TextStyle(
                                 fontWeight: FontWeight.w900,
                                 decoration: TextDecoration.underline,
@@ -269,11 +279,9 @@ class LocationDisclosureDialog extends StatelessWidget {
                         mainAxisAlignment: MainAxisAlignment.center,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.check_circle_outline_rounded, size: 18),
-                          SizedBox(width: 8),
                           Flexible(
                             child: Text(
-                              'Agree & Enable Location',
+                              'Continue',
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 14.5,
@@ -282,29 +290,6 @@ class LocationDisclosureDialog extends StatelessWidget {
                             ),
                           ),
                         ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        foregroundColor: isDark ? Colors.grey[400] : const Color(0xFF64748B),
-                        minimumSize: const Size.fromHeight(42),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: () async {
-                        await setAccepted(false);
-                        if (context.mounted) {
-                          Navigator.of(context).pop(false);
-                        }
-                      },
-                      child: const Text(
-                        'Deny & Stay Offline',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                        ),
                       ),
                     ),
                   ],
@@ -365,7 +350,9 @@ class LocationDisclosureDialog extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 11.5,
                     height: 1.35,
-                    color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                    color: isDark
+                        ? const Color(0xFF94A3B8)
+                        : const Color(0xFF64748B),
                   ),
                 ),
               ],

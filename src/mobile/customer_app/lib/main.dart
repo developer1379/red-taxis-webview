@@ -11,6 +11,7 @@ import 'core/config/app_config.dart';
 import 'core/logging/remote_logger.dart';
 import 'core/notifications/customer_notification_service.dart';
 import 'core/theme/theme_controller.dart';
+import 'features/tracking/data/track_log.dart';
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
@@ -40,11 +41,13 @@ void main() {
       final previousFlutterOnError = FlutterError.onError;
       FlutterError.onError = (FlutterErrorDetails details) {
         debugPrint('[FlutterError] ${details.exceptionAsString()}');
+        _reportUncaught('FlutterError', details.exception, details.stack);
         previousFlutterOnError?.call(details);
       };
       final previousPlatformOnError = PlatformDispatcher.instance.onError;
       PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
         debugPrint('[Uncaught] $error');
+        _reportUncaught('Uncaught', error, stack);
         previousPlatformOnError?.call(error, stack);
         return true; // handled — do not crash.
       };
@@ -81,6 +84,42 @@ void main() {
       unawaited(_initNotifications());
     },
   );
+}
+
+int _uncaughtSent = 0;
+DateTime _uncaughtWindowStart = DateTime.now();
+
+/// Sends an uncaught Dart error to the remote log (type, trimmed message, top
+/// stack frames and the last Track Booking step if it was just now). Limited to
+/// a few per minute so a repeating error can't flood the log. Native crashes
+/// never reach Dart, so for those the last TrackLog line is the clue.
+void _reportUncaught(String kind, Object error, StackTrace? stack) {
+  try {
+    final now = DateTime.now();
+    if (now.difference(_uncaughtWindowStart) > const Duration(minutes: 1)) {
+      _uncaughtWindowStart = now;
+      _uncaughtSent = 0;
+    }
+    if (++_uncaughtSent > 5) return;
+
+    var msg = error.toString().replaceAll('\n', ' ');
+    if (msg.length > 200) msg = '${msg.substring(0, 200)}…';
+    final frames = (stack ?? StackTrace.empty)
+        .toString()
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .take(3)
+        .join(' | ');
+    final last = TrackLog.lastStep();
+    RemoteLogger.error(
+      'Uncaught',
+      '$kind ${error.runtimeType}: $msg @ $frames'
+          '${last == null ? '' : ' | last=$last'}',
+    );
+  } catch (_) {
+    // Reporting must never throw.
+  }
 }
 
 /// Sets up local + push notifications.

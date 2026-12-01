@@ -5,20 +5,26 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/domain/place.dart';
+import '../../../core/network/api_exception.dart';
 import '../../../core/router/route_paths.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/utils/format.dart';
 import '../../../core/widgets/widgets.dart';
+import '../../payment/presentation/payment_routes.dart';
 import '../application/booking_draft_controller.dart';
+import '../application/booking_submitter.dart';
 import '../application/quote_controller.dart';
+import '../application/vehicle_types_controller.dart';
 import '../data/route_service.dart';
 import '../domain/booking_draft.dart';
 import '../domain/quote.dart';
 import '../domain/vehicle_type.dart';
+import 'widgets/payment_options.dart';
 import 'widgets/widgets.dart';
 
-/// Review + configure the ride: route map, vehicle class, fare quote and the
-/// schedule (Now or a future date/time). "Continue" advances to payment.
+/// One-screen confirm: route map, vehicle class, schedule, payment method and
+/// fare quote. "Book now" submits the request straight from here (no separate
+/// payment step) and drops ASAP rides directly onto live tracking.
 class BookingReviewScreen extends ConsumerStatefulWidget {
   const BookingReviewScreen({super.key});
 
@@ -31,6 +37,7 @@ class _BookingReviewScreenState extends ConsumerState<BookingReviewScreen> {
   GoogleMapController? _mapController;
   Set<Polyline> _polylines = {};
   List<LatLng> _routePoints = [];
+  bool _booking = false;
 
   @override
   void initState() {
@@ -195,8 +202,88 @@ class _BookingReviewScreenState extends ConsumerState<BookingReviewScreen> {
     ref.read(quoteControllerProvider.notifier).refresh();
   }
 
+  /// Submits the booking and lands on live tracking (ASAP) or the confirmation
+  /// summary (scheduled). Details stay on the draft if anything fails, so Retry
+  /// re-sends exactly what the customer entered.
+  Future<void> _book() async {
+    if (_booking) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final router = GoRouter.of(context);
+    setState(() => _booking = true);
+    try {
+      final draft = ref.read(bookingDraftProvider);
+      final result = await submitBooking(ref);
+      if (!mounted) return;
+
+      // Pre-pay at booking for card / Apple Pay. Cash + account skip checkout.
+      // If payment isn't completed the request still stands; the customer can
+      // settle it from their bookings.
+      final method = draft.paymentMethod;
+      if (method == 'card' || method == 'applePay') {
+        final paid = await context.push<bool>(
+          paymentCheckoutPath,
+          extra: PaymentCheckoutArgs(
+            bookingRef: result.requestId,
+            amount: draft.quote?.priceCash ?? 0,
+            method: method == 'applePay'
+                ? PaymentMethodKind.applePay
+                : PaymentMethodKind.card,
+          ),
+        );
+        if (!mounted) return;
+        if (paid != true) {
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Payment not completed. You can pay from your bookings.',
+              ),
+            ),
+          );
+        }
+      }
+
+      if (draft.isAsap) {
+        ref.read(bookingDraftProvider.notifier).reset();
+        // Home underneath, tracking on top, so Back returns to Home.
+        router.go(Routes.home);
+        router.push(
+          '${Routes.tracking}/${result.requestId}',
+          extra: result.summary,
+        );
+      } else {
+        router.go(Routes.bookingConfirm, extra: result.requestId);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      if (e is ApiException && e.isNetwork) {
+        final retry = await showConfirmDialog(
+          context,
+          title: "Couldn't send your booking",
+          message:
+              'We could not reach the office. Your details are saved. '
+              'Check your connection and try again.',
+          confirmLabel: 'Retry',
+          cancelLabel: 'Not now',
+        );
+        if (retry && mounted) {
+          setState(() => _booking = false);
+          await _book();
+          return;
+        }
+      } else {
+        final msg = e is ApiException && e.message.isNotEmpty
+            ? e.message
+            : "Couldn't send your booking. Please try again.";
+        messenger.showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } finally {
+      if (mounted) setState(() => _booking = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.watch(vehicleTypesProvider);
     final draft = ref.watch(bookingDraftProvider);
     final quoteAsync = ref.watch(quoteControllerProvider);
     final theme = Theme.of(context);
@@ -205,7 +292,7 @@ class _BookingReviewScreenState extends ConsumerState<BookingReviewScreen> {
     final outOfHours = config.isOutsideOperatingHours(whenHour);
 
     return AppScaffold(
-      title: 'Review ride',
+      title: 'Confirm ride',
       leading: IconButton(
         icon: const Icon(Icons.arrow_back),
         tooltip: MaterialLocalizations.of(context).backButtonTooltip,
@@ -222,7 +309,7 @@ class _BookingReviewScreenState extends ConsumerState<BookingReviewScreen> {
         children: [
           // Route map with live route polyline and pickup/destination markers
           SizedBox(
-            height: 220,
+            height: 170,
             child: MapView(
               markers: _markers(draft),
               polylines: _polylines,
@@ -244,11 +331,8 @@ class _BookingReviewScreenState extends ConsumerState<BookingReviewScreen> {
                 ),
                 const SizedBox(height: AppSpacing.xl),
 
-                Text('Vehicle', style: theme.textTheme.titleMedium),
-                const SizedBox(height: AppSpacing.md),
-                _VehicleSelector(
+                _VehicleTile(
                   selectedId: draft.vehicleId,
-                  passengers: draft.passengers,
                   onSelect: _selectVehicle,
                 ),
                 const SizedBox(height: AppSpacing.xl),
@@ -278,14 +362,35 @@ class _BookingReviewScreenState extends ConsumerState<BookingReviewScreen> {
           ),
         ],
       ),
-      bottomBar: AppButton(
-        label: 'Continue',
-        onPressed: quoteAsync.maybeWhen(
-          data: (q) =>
-              q == null ? null : () => context.push(Routes.paymentMethod),
-          orElse: () => null,
-        ),
-        isLoading: quoteAsync.isLoading,
+      bottomBar: Builder(
+        builder: (context) {
+          final quote = quoteAsync.valueOrNull;
+          final price = quote == null
+              ? null
+              : (draft.paymentMethod == 'account'
+                    ? quote.priceAccount
+                    : quote.priceCash);
+          final vehicle = vehicleById(draft.vehicleId).name;
+          final label = price == null
+              ? 'Book $vehicle'
+              : '${draft.isAsap ? 'Book $vehicle now' : 'Schedule $vehicle'}'
+                    ' · ${Fmt.money(price)}';
+          // Payment sits right above the button so it is always visible, never
+          // scrolled out of sight before the customer books.
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PaymentMethodTile(enabled: !_booking),
+              const SizedBox(height: AppSpacing.sm),
+              AppButton(
+                label: label,
+                onPressed: quote == null || _booking ? null : _book,
+                isLoading: quoteAsync.isLoading || _booking,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -404,121 +509,80 @@ class _RouteSummary extends StatelessWidget {
   }
 }
 
-class _VehicleSelector extends StatelessWidget {
-  const _VehicleSelector({
+/// Compact "Saloon · Up to 4 passengers  Change" row. The vehicle was already
+/// chosen on Home, so Confirm only offers a quick change via a bottom sheet.
+class _VehicleTile extends StatelessWidget {
+  const _VehicleTile({
     required this.selectedId,
-    required this.passengers,
     required this.onSelect,
   });
 
   final String selectedId;
-  final int passengers;
   final ValueChanged<String> onSelect;
 
   @override
   Widget build(BuildContext context) {
-    // Grow the row height with the system font scale so a tall card (icon +
-    // name + 2-line description) never clips at large text sizes.
-    final scale = MediaQuery.textScalerOf(
-      context,
-    ).scale(1.0).clamp(1.0, 1.5).toDouble();
-    return SizedBox(
-      height: 132 * scale,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: kVehicleTypes.length,
-        separatorBuilder: (_, __) => const SizedBox(width: AppSpacing.md),
-        itemBuilder: (context, i) {
-          final v = kVehicleTypes[i];
-          final disabled = v.capacity < passengers;
-          return _VehicleCard(
-            vehicle: v,
-            selected: v.id == selectedId,
-            disabled: disabled,
-            onTap: disabled ? null : () => onSelect(v.id),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _VehicleCard extends StatelessWidget {
-  const _VehicleCard({
-    required this.vehicle,
-    required this.selected,
-    required this.disabled,
-    required this.onTap,
-  });
-
-  final VehicleType vehicle;
-  final bool selected;
-  final bool disabled;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final borderColor = selected ? scheme.primary : scheme.outline;
-    final fg = disabled ? scheme.onSurface.withValues(alpha: 0.4) : null;
-
-    return Opacity(
-      opacity: disabled ? 0.6 : 1,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        child: Container(
-          width: 132,
-          padding: const EdgeInsets.all(AppSpacing.md),
-          decoration: BoxDecoration(
-            color: selected
-                ? scheme.primary.withValues(alpha: 0.08)
-                : scheme.surface,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(
-              color: borderColor,
-              width: selected ? 2 : AppStroke.thin,
+    final v = vehicleById(selectedId);
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      onTap: () async {
+        final picked = await showModalBottomSheet<String>(
+          context: context,
+          showDragHandle: true,
+          builder: (ctx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final o in kVehicleTypes)
+                  ListTile(
+                    leading: VehicleIcon(vehicle: o, height: 26),
+                    title: Text(o.name),
+                    subtitle: Text(o.description),
+                    trailing: o.id == v.id
+                        ? const Icon(Icons.check_circle)
+                        : null,
+                    onTap: () => Navigator.of(ctx).pop(o.id),
+                  ),
+                const SizedBox(height: AppSpacing.sm),
+              ],
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Icon(
-                _vehicleIcon(vehicle.icon),
-                size: 30,
-                color: selected ? scheme.primary : (fg ?? scheme.onSurface),
+        );
+        if (picked != null && picked != v.id) onSelect(picked);
+      },
+      child: Container(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        child: Row(
+          children: [
+            VehicleIcon(vehicle: v, height: 28),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    v.name,
+                    style: theme.textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  Text(v.description, style: theme.textTheme.bodySmall),
+                ],
               ),
-              const Spacer(),
-              Text(
-                vehicle.name,
-                style: theme.textTheme.titleMedium?.copyWith(color: fg),
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                vehicle.description,
-                style: theme.textTheme.bodySmall?.copyWith(color: fg),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ),
+            ),
+            Text('Change', style: theme.textTheme.labelMedium),
+            const Icon(Icons.chevron_right, size: 20),
+          ],
         ),
       ),
     );
   }
 }
 
-/// Resolves a [VehicleType.icon] key to a Material glyph. Keeping the mapping
-/// here (presentation) keeps the domain free of Material imports.
-IconData _vehicleIcon(String key) => switch (key) {
-  'saloon' => Icons.directions_car_outlined,
-  'estate' => Icons.directions_car_filled_outlined,
-  'mpv' => Icons.airport_shuttle_outlined,
-  'executive' => Icons.local_taxi_outlined,
-  _ => Icons.directions_car_outlined,
-};
 
 class _ScheduleSelector extends StatelessWidget {
   const _ScheduleSelector({

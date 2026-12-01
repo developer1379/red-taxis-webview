@@ -12,6 +12,7 @@ import '../../../core/network/api_exception.dart';
 import '../../../core/network/dio_client.dart';
 import '../domain/address_suggestion.dart';
 import '../domain/quote.dart';
+import '../domain/vehicle_type.dart';
 import 'route_service.dart';
 
 /// Talks to the v2 booking-related endpoints: address autocomplete, address
@@ -129,6 +130,28 @@ class BookingRepository {
     }
   }
 
+  /// The bookable vehicle classes (`GET /api/v2/public/vehicle-classes`): active
+  /// ones only, in the server's display order. Throws if the call fails so the
+  /// caller can keep its fallback list.
+  Future<List<VehicleType>> fetchVehicleClasses() async {
+    final res = await _dio.get<dynamic>('/api/v2/public/vehicle-classes');
+    final rows = unwrapV2<List<Map<String, dynamic>>>(res.data, (data) {
+      if (data is! List) return const [];
+      return [
+        for (final e in data)
+          if (e is Map<String, dynamic> && e['isActive'] != false) e,
+      ];
+    });
+    rows.sort((a, b) {
+      final byOrder = _toInt(a['sortOrder']).compareTo(_toInt(b['sortOrder']));
+      return byOrder != 0 ? byOrder : _toInt(a['id']).compareTo(_toInt(b['id']));
+    });
+    return [
+      for (final r in rows)
+        if (VehicleType.fromApi(r) case final v?) v,
+    ];
+  }
+
   /// Fares for the current route. [accountNo] is `9999` for cash; account users
   /// pass their account number. Postcodes come from the resolved pickup/dropoff
   /// [Place]s; [viaPostcodes] are optional stop-offs.
@@ -141,6 +164,8 @@ class BookingRepository {
     Place? pickup,
     Place? destination,
     String vehicleId = 'saloon',
+    int? vehicleClassId,
+    double? surchargePercent,
     List<String> viaPostcodes = const [],
     bool priceFromBase = false,
   }) async {
@@ -152,6 +177,7 @@ class BookingRepository {
       'destinationPostcode': destinationPostcode,
       'viaPostcodes': viaPostcodes,
       'priceFromBase': priceFromBase,
+      if (vehicleClassId != null) 'vehicleClassId': vehicleClassId,
     };
 
     // 1. Try authenticated v2 endpoint
@@ -207,6 +233,7 @@ class BookingRepository {
             distanceMiles: routeData.distanceMiles,
             durationMinutes: routeData.durationMinutes,
             vehicleId: vehicleId,
+            surchargePercent: surchargePercent,
             passengers: passengers,
           );
         }

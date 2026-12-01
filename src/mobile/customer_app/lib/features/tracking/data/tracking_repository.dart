@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pusher_channels_flutter/pusher_channels_flutter.dart';
 
+import 'track_log.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/network/dio_client.dart';
 import '../../../core/session/session_controller.dart';
@@ -97,15 +98,27 @@ class TrackingRepository {
     // 1. Fetch current status from the server immediately. A failure here
     // shows "Requested" and lets the 5 s poll fill in the real state, instead
     // of throwing the user onto an error screen.
-    var current = await fetchBookingState(bookingId).catchError(
-      (Object e) =>
-          TrackingState(bookingId: bookingId, status: BookingStatus.requested),
+    TrackLog.step('watch: first fetch');
+    var current = await fetchBookingState(bookingId).catchError((
+      Object e,
+      StackTrace st,
+    ) {
+      TrackLog.error('watch: first fetch', e, st);
+      return TrackingState(
+        bookingId: bookingId,
+        status: BookingStatus.requested,
+      );
+    });
+    TrackLog.step(
+      'watch: first state status=${current.status.name} '
+      'driver=${current.driver != null}',
     );
     yield current;
 
     // Terminal states never change again.
     if (current.status == BookingStatus.completed ||
         current.status == BookingStatus.cancelled) {
+      TrackLog.step('watch: already ${current.status.name}, not polling');
       return;
     }
 
@@ -124,6 +137,9 @@ class TrackingRepository {
 
           DriverDirectory.remember(bookingId, DriverFields.from(data));
           final status = _mapStatus(data['status'] ?? data['Status']);
+          TrackLog.step(
+            'push: booking-status -> ${status?.name ?? 'unmapped'}',
+          );
           if (status != null) {
             current = current.copyWith(
               status: status,
@@ -136,12 +152,14 @@ class TrackingRepository {
             );
             pusherQueue.add(current);
           }
-        } catch (_) {
+        } catch (e, st) {
           // A malformed push must never break tracking; the 5s poll recovers.
+          TrackLog.error('push: handling event', e, st);
         }
       });
 
       // 3. Poll backend every 5 seconds until terminal status.
+      var pollFailures = 0;
       while (true) {
         await Future<void>.delayed(const Duration(seconds: 5));
 
@@ -158,14 +176,28 @@ class TrackingRepository {
         // Active server query every 5 seconds.
         try {
           final serverState = await fetchBookingState(bookingId);
+          if (pollFailures > 0) {
+            TrackLog.step('poll: recovered after $pollFailures failure(s)');
+            pollFailures = 0;
+          }
           if (serverState.status != current.status ||
               serverState.driver != current.driver ||
               serverState.etaMinutes != current.etaMinutes) {
+            TrackLog.step(
+              'poll: ${current.status.name} -> ${serverState.status.name} '
+              'driver=${serverState.driver != null} '
+              'eta=${serverState.etaMinutes != null}',
+            );
             current = serverState;
             yield current;
           }
-        } catch (_) {
-          // Best-effort polling; ignore transient network drops.
+        } catch (e, st) {
+          // Best-effort polling; ignore transient network drops. Log the first
+          // failure and then roughly once a minute, not every 5 seconds.
+          pollFailures++;
+          if (pollFailures == 1 || pollFailures % 12 == 0) {
+            TrackLog.error('poll #$pollFailures', e, st);
+          }
         }
 
         if (current.status == BookingStatus.completed ||
@@ -174,6 +206,7 @@ class TrackingRepository {
         }
       }
     } finally {
+      TrackLog.step('watch: ended (status=${current.status.name})');
       await pusherSub?.cancel();
     }
   }
@@ -183,6 +216,7 @@ class TrackingRepository {
   /// core FindById endpoint to ensure resilient resolution across all backend variants.
   Future<TrackingState> fetchBookingState(String bookingId) async {
     Map<String, dynamic>? data;
+    String via = 'none';
 
     // 1. Primary: /api/v2/customers/me/bookings/$bookingId
     try {
@@ -198,8 +232,10 @@ class TrackingRepository {
           data = Map<String, dynamic>.from(res.data as Map);
         }
       }
-    } catch (_) {
+      if (data != null && data.isNotEmpty) via = 'booking';
+    } catch (e) {
       // Fall through to list or FindById
+      TrackLog.warn('fetch: booking endpoint ${_why(e)}');
     }
 
     // 2. Secondary: search in customer's bookings list /api/v2/customers/me/bookings
@@ -225,12 +261,15 @@ class TrackingRepository {
                       .toString();
               if (id == bookingId) {
                 data = Map<String, dynamic>.from(item);
+                via = 'list';
                 break;
               }
             }
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        TrackLog.warn('fetch: list endpoint ${_why(e)}');
+      }
     }
 
     // 3. Fallback: /api/Bookings/FindById?bookingId=
@@ -246,8 +285,17 @@ class TrackingRepository {
           } else if (res.data is Map) {
             data = Map<String, dynamic>.from(res.data as Map);
           }
+          if (data != null && data.isNotEmpty) via = 'findById';
         }
-      } catch (_) {}
+      } catch (e) {
+        TrackLog.warn('fetch: findById endpoint ${_why(e)}');
+      }
+    }
+
+    if (data == null || data.isEmpty) {
+      TrackLog.warn(
+        'fetch: no endpoint returned the booking; showing requested',
+      );
     }
 
     if (data != null && data.isNotEmpty) {
@@ -260,7 +308,11 @@ class TrackingRepository {
             data['jobStatus'] ??
             data['JobStatus'];
 
-        final status = _mapStatus(rawStatus) ?? BookingStatus.requested;
+        final mapped = _mapStatus(rawStatus);
+        if (mapped == null) {
+          TrackLog.warn('fetch: unknown status value "$rawStatus" via $via');
+        }
+        final status = mapped ?? BookingStatus.requested;
         var driver = _parseDriver(data['driver'] ?? data['Driver'], data);
         if (_driverStatuses.contains(status)) {
           // The booking payload carries no driver; the dedicated endpoint does.
@@ -283,10 +335,20 @@ class TrackingRepository {
         // Unexpected payload shape: fall back to "requested"; the next poll
         // retries. Tracking must never throw out of here.
         debugPrint('[Tracking] could not read booking $bookingId: $e');
+        TrackLog.error('fetch: reading booking payload (via $via)', e);
       }
     }
 
     return TrackingState(bookingId: bookingId, status: BookingStatus.requested);
+  }
+
+  /// Short, non-personal reason for a failed call: HTTP status or error type.
+  static String _why(Object e) {
+    if (e is DioException) {
+      final code = e.response?.statusCode;
+      return code != null ? 'failed HTTP $code' : 'failed ${e.type.name}';
+    }
+    return 'failed ${e.runtimeType}';
   }
 
   /// Statuses where a driver exists on the booking (not yet requested/confirmed,
@@ -317,10 +379,16 @@ class TrackingRepository {
       } else if (body is Map && body['name'] != null) {
         data = Map<String, dynamic>.from(body);
       }
-      if (data == null || data.isEmpty) return null;
+      if (data == null || data.isEmpty) {
+        TrackLog.step('driver: none returned');
+        return null;
+      }
 
       final fields = DriverFields.from(<String, dynamic>{'driver': data});
-      if (!fields.hasName) return null;
+      if (!fields.hasName) {
+        TrackLog.warn('driver: response had no readable name');
+        return null;
+      }
       DriverDirectory.remember(bookingId, fields);
 
       return DriverInfo(
@@ -335,6 +403,7 @@ class TrackingRepository {
       );
     } catch (e) {
       debugPrint('[Driver] driver details unavailable for $bookingId: $e');
+      TrackLog.warn('driver: details unavailable (${_why(e)})');
       return null;
     }
   }
@@ -389,9 +458,10 @@ class TrackingRepository {
       unawaited(_pusher?.disconnect().catchError((_) {}));
     }
     _connectedUserId = userId;
-    return _connecting ??= _connect().catchError((Object e) {
+    return _connecting ??= _connect().catchError((Object e, StackTrace st) {
       _connecting = null;
       debugPrint('[Pusher] connect failed: $e');
+      TrackLog.error('pusher: connect', e, st);
     });
   }
 
@@ -422,9 +492,34 @@ class TrackingRepository {
     }
   }
 
+  /// Why [safeAuthPayload] rejected a reply, using only key names / types.
+  static String _authRejectReason(dynamic data) {
+    try {
+      var body = data;
+      if (body is String) {
+        if (body.isEmpty) return 'empty string';
+        body = jsonDecode(body);
+      }
+      if (body is! Map) return 'reply is ${body.runtimeType}, not a map';
+      final auth = body['auth'];
+      if (auth == null) {
+        return 'no "auth" key (keys: ${body.keys.take(8).join(',')})';
+      }
+      if (auth is! String) return '"auth" is ${auth.runtimeType}';
+      if (auth.isEmpty) return '"auth" is empty';
+      return 'unknown';
+    } catch (e) {
+      return 'unreadable (${e.runtimeType})';
+    }
+  }
+
   Future<void> _connect() async {
     final userId = _ref.read(currentUserProvider)?.userId;
-    if (userId == null) return; // not signed in — nothing to subscribe to.
+    if (userId == null) {
+      TrackLog.warn('pusher: not signed in, skipping realtime');
+      return; // not signed in — nothing to subscribe to.
+    }
+    TrackLog.step('pusher: init');
 
     final config = AppConfig.fromEnvironment();
     final pusher = PusherChannelsFlutter.getInstance();
@@ -434,32 +529,62 @@ class TrackingRepository {
       apiKey: config.pusherKey,
       cluster: config.pusherCluster,
       onEvent: _onEvent,
+      onConnectionStateChange: (previous, current) {
+        TrackLog.step('pusher: $previous -> $current');
+      },
+      onSubscriptionSucceeded: (channelName, data) {
+        TrackLog.step('pusher: subscribed');
+      },
       onError: (message, code, error) {
         debugPrint('[Pusher] error: $message ($code) $error');
+        TrackLog.warn('pusher: error code=$code ${_clip(message)}');
       },
       onSubscriptionError: (message, error) {
         debugPrint('[Pusher] subscription error: $message $error');
+        TrackLog.warn('pusher: subscription error ${_clip(message)}');
       },
       onAuthorizer: (channelName, socketId, options) async {
         // Must never throw or return a bad shape — see [safeAuthPayload].
+        TrackLog.step('pusher: auth request');
         try {
           final res = await _dio.post<dynamic>(
             '/api/v2/pusher/auth',
             data: {'socketId': socketId, 'channelName': channelName},
           );
-          return safeAuthPayload(res.data);
+          final payload = safeAuthPayload(res.data);
+          if (payload == null) {
+            TrackLog.warn(
+              'pusher: auth reply rejected: ${_authRejectReason(res.data)} '
+              '(HTTP ${res.statusCode}); subscription skipped',
+            );
+          } else {
+            TrackLog.step('pusher: auth ok');
+          }
+          return payload;
         } catch (e) {
           debugPrint('[Pusher] auth failed: $e');
+          TrackLog.warn('pusher: auth call ${_why(e)}; subscription skipped');
           return null;
         }
       },
     );
 
+    TrackLog.step('pusher: subscribe + connect');
     await pusher.subscribe(channelName: 'private-customer-$userId');
     await pusher.connect();
+    TrackLog.step('pusher: connect called');
+  }
+
+  static String _clip(String s) {
+    final t = s.replaceAll('\n', ' ');
+    return t.length > 120 ? '${t.substring(0, 120)}…' : t;
   }
 
   void _onEvent(PusherEvent event) {
+    // Event names only (never the payload): they show what the server sends.
+    if (!event.eventName.startsWith('pusher_internal')) {
+      TrackLog.step('pusher: event ${event.eventName}');
+    }
     if (event.eventName != 'booking-status') return;
     final raw = event.data;
     if (raw == null || (raw is String && raw.isEmpty)) return;
@@ -468,8 +593,9 @@ class TrackingRepository {
           ? jsonDecode(raw) as Map<String, dynamic>
           : Map<String, dynamic>.from(raw as Map);
       _events?.add(map);
-    } catch (_) {
+    } catch (e, st) {
       // Ignore malformed payloads.
+      TrackLog.error('pusher: decoding booking-status', e, st);
     }
   }
 
@@ -480,10 +606,12 @@ class TrackingRepository {
 
   /// Releases the Pusher connection (called when tracking is no longer needed).
   Future<void> dispose() async {
+    TrackLog.step('pusher: disconnect');
     try {
       await _pusher?.disconnect();
-    } catch (_) {
+    } catch (e) {
       /* best-effort */
+      TrackLog.warn('pusher: disconnect ${_why(e)}');
     }
     await _events?.close();
     _events = null;

@@ -53,11 +53,11 @@
 	<key>NSCameraUsageDescription</key>
 	<string>This app requires camera access to take compliance document scan photographs and verify driver documents.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Red Taxis requires continuous background location access to calculate accurate trip mileage, track active bookings, and receive incoming dispatch offers even when the app is in the background or screen is locked.</string>
+	<string>This app requires continuous background location access to calculate accurate trip mileage, track active bookings, and receive incoming dispatch offers even when the app is in the background or screen is locked.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
-	<string>Red Taxis requires continuous background location access to dispatch nearby rides and track driver status.</string>
+	<string>This app requires continuous background location access to dispatch nearby rides and track driver status.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Red Taxis requires precise location access to track trips, navigate routes, and match nearby ride requests while active.</string>
+	<string>This app requires precise location access to track trips, navigate routes, and match nearby ride requests while active.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>This app requires photo library access to upload driver compliance documents.</string>
 	<key>UIApplicationSceneManifest</key>

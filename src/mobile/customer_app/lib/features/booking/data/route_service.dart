@@ -241,6 +241,7 @@ class RouteService {
     required double distanceMiles,
     required int durationMinutes,
     String vehicleId = 'saloon',
+    double? surchargePercent,
     int passengers = 1,
   }) {
     // UK First Taxis standard passenger tariff:
@@ -252,12 +253,16 @@ class RouteService {
     final rawCash = baseDrop + (chargeableMiles * ratePerMile);
 
     // Vehicle Class Multipliers:
-    final multiplier = switch (vehicleId.toLowerCase()) {
-      'estate' => 1.25,
-      'mpv' => 1.50,
-      'executive' => 1.60,
-      _ => 1.00, // Saloon
-    };
+    // The class's own surcharge from the server wins; the fixed multipliers
+    // are only for the offline fallback list.
+    final multiplier = surchargePercent != null
+        ? 1 + surchargePercent / 100
+        : switch (vehicleId.toLowerCase()) {
+            'estate' => 1.25,
+            'mpv' => 1.50,
+            'executive' => 1.60,
+            _ => 1.00, // Saloon
+          };
 
     // Calculate fare rounded to nearest 50p
     final calculatedFare =

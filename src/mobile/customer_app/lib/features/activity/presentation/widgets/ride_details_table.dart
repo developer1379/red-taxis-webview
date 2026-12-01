@@ -7,7 +7,7 @@ import '../../domain/booking_summary.dart';
 
 /// The label → value detail table on the ride-details screen (frames
 /// `30439:546` / `30439:548` / `30439:549`): Status (as a [StatusChip]),
-/// Payment, Date, Time and the Booking reference.
+/// Vehicle type, Payment, Date, Time and the Booking reference.
 ///
 /// The GoRide mock also lists a Transaction ID; [BookingSummary] carries no such
 /// field, so it is omitted rather than fabricated. The Booking ID uses the
@@ -32,6 +32,12 @@ class RideDetailsTable extends StatelessWidget {
               kind: booking.statusKind,
             ),
             isLast: false,
+          ),
+          _Row.text(
+            label: 'Vehicle type',
+            value: booking.vehicleName.trim().isEmpty
+                ? 'Not specified'
+                : booking.vehicleName.trim(),
           ),
           _Row.text(label: 'Payment', value: booking.paymentMethod),
           _Row.text(label: 'Date', value: Fmt.date(booking.scheduledFor)),
